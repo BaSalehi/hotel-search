@@ -1,0 +1,73 @@
+name: Pipeline
+
+on: push
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      run_e2e: ${{ steps.e2e.outputs.run_e2e }}
+    steps:
+      - name: Compute version
+        id: version
+        run: echo "version=1.0.${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to run E2E
+        id: e2e
+        env:
+          RUN_E2E: ${{ !contains(github.event.head_commit.message, '[skip e2e]') }}
+        run: echo "run_e2e=${RUN_E2E}" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.run_e2e == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Start test database
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-db"
+          echo "Started test database for ${VERSION}"
+
+      - name: Run tests
+        run: bash tests/run.sh
+
+      - name: Clean up test database
+        if: ${{ always() }}
+        run: |
+          rm -rf "$RUNNER_TEMP/test-db"
+          echo "Cleaned up test database for ${VERSION}"
+
+  report:
+    needs: [prepare, test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write report
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RUN_E2E: ${{ needs.prepare.outputs.run_e2e }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          {
+            echo "## Pipeline report for ${VERSION}"
+            echo ""
+            echo "- run_e2e: ${RUN_E2E}"
+            echo ""
+            echo "| Job | Result |"
+            echo "| --- | --- |"
+            echo "| prepare | ${PREPARE_RESULT} |"
+            echo "| test | ${TEST_RESULT} |"
+          } | tee report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        uses: actions/upload-artifact@v7
+        with:
+          name: pipeline-report
+          path: report.md
